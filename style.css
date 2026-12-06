@@ -668,3 +668,44 @@ html.light #bench-stop-btn:hover:not(:disabled) {
 ::-webkit-scrollbar-thumb:hover {
     background: var(--grey);
 }
+
+/* ── Scanner ───────────────────────────────────────── */
+#scan-btn {
+    background: transparent;
+    color: var(--blue);
+    border-color: var(--blue);
+}
+
+#scan-btn:hover:not(:disabled) {
+    background: var(--blue);
+    color: var(--bg);
+}
+
+.sudoku-grid input.uncertain {
+    background: rgba(255, 170, 0, 0.18);
+}
+
+.scan-result p {
+    color: var(--white);
+    font-size: 0.85rem;
+    line-height: 1.5;
+    margin-bottom: 10px;
+}
+
+.scan-result .scan-note {
+    color: #e69600;
+}
+
+.scan-result .scan-note.error {
+    color: var(--neon-pink);
+}
+
+.scan-preview {
+    display: block;
+    width: 100%;
+    max-width: 450px;
+    height: auto;
+    margin-top: 6px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+}

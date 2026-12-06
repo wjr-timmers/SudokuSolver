@@ -88,7 +88,7 @@ function handleCellInput(e) {
     if (value && !/^[1-9]$/.test(value)) {
         e.target.value = '';
     }
-    e.target.classList.remove('solved', 'invalid');
+    e.target.classList.remove('solved', 'invalid', 'uncertain');
 }
 
 function handleKeyNavigation(e) {
@@ -235,6 +235,8 @@ function setupEventListeners() {
     document.getElementById('theme-toggle').addEventListener('click', toggleTheme);
     document.getElementById('bench-start-btn').addEventListener('click', startBenchmark);
     document.getElementById('bench-stop-btn').addEventListener('click', stopBenchmark);
+    document.getElementById('scan-btn').addEventListener('click', () => document.getElementById('scan-input').click());
+    document.getElementById('scan-input').addEventListener('change', scanPuzzle);
 }
 
 function getGridValues() {
@@ -249,7 +251,7 @@ function setGridValues(values, markOriginal = true) {
     const inputs = document.querySelectorAll('.sudoku-grid input');
     inputs.forEach((input, i) => {
         input.value = values[i] || '';
-        input.classList.remove('original', 'solved', 'invalid');
+        input.classList.remove('original', 'solved', 'invalid', 'uncertain');
         if (markOriginal && values[i]) {
             input.classList.add('original');
         }
@@ -260,7 +262,7 @@ function clearGrid() {
     const inputs = document.querySelectorAll('.sudoku-grid input');
     inputs.forEach(input => {
         input.value = '';
-        input.classList.remove('original', 'solved', 'invalid');
+        input.classList.remove('original', 'solved', 'invalid', 'uncertain');
     });
     document.getElementById('template-select').value = '';
     document.getElementById('results-panel').innerHTML = '<p class="placeholder">Solve a puzzle to see results</p>';
@@ -355,6 +357,89 @@ async function solvePuzzle() {
     }
     
     document.getElementById('solve-btn').disabled = false;
+}
+
+// ── Camera / photo scanning ─────────────────────────────────────
+
+async function scanPuzzle(e) {
+    const file = e.target.files[0];
+    e.target.value = ''; // allow re-selecting the same file
+    if (!file) return;
+
+    const scanBtn = document.getElementById('scan-btn');
+    scanBtn.disabled = true;
+    try {
+        const result = await SudokuScanner.scanImageFile(file, msg => updateStatus(msg, 'loading'));
+        clearGrid();
+        setGridValues(result.digits);
+
+        const inputs = document.querySelectorAll('.sudoku-grid input');
+        let unsure = 0;
+        result.digits.forEach((d, i) => {
+            if (d && result.confidence[i] < 75) {
+                inputs[i].classList.add('uncertain');
+                unsure++;
+            }
+        });
+        const conflicts = markConflicts(result.digits);
+
+        showScanResult(result, unsure, conflicts);
+        updateStatus(
+            conflicts ? 'Scanned. Some digits clash: check the highlighted cells.'
+                      : 'Scanned! Check the digits against the photo, then press Solve.',
+            conflicts ? 'error' : 'ready'
+        );
+    } catch (error) {
+        console.error(error);
+        updateStatus('Scan failed: ' + error.message, 'error');
+    }
+    scanBtn.disabled = false;
+}
+
+// Mark digits that repeat within a row, column or box. Returns how many cells clash.
+function markConflicts(values) {
+    const inputs = document.querySelectorAll('.sudoku-grid input');
+    const bad = new Set();
+    for (let i = 0; i < 81; i++) {
+        if (!values[i]) continue;
+        for (let j = i + 1; j < 81; j++) {
+            if (values[j] !== values[i]) continue;
+            const sameRow = Math.floor(i / 9) === Math.floor(j / 9);
+            const sameCol = i % 9 === j % 9;
+            const sameBox = Math.floor(i / 27) === Math.floor(j / 27) &&
+                            Math.floor((i % 9) / 3) === Math.floor((j % 9) / 3);
+            if (sameRow || sameCol || sameBox) { bad.add(i); bad.add(j); }
+        }
+    }
+    bad.forEach(i => inputs[i].classList.add('invalid'));
+    return bad.size;
+}
+
+// Show the straightened photo with the digits we read drawn in each cell's corner,
+// so mistakes are easy to spot.
+function showScanResult(result, unsure, conflicts) {
+    const canvas = result.warpedCanvas;
+    const ctx = canvas.getContext('2d');
+    const cell = canvas.width / 9;
+    ctx.font = `bold ${Math.round(cell * 0.32)}px monospace`;
+    ctx.textBaseline = 'top';
+    result.digits.forEach((d, i) => {
+        if (!d) return;
+        const x = (i % 9) * cell, y = Math.floor(i / 9) * cell;
+        ctx.fillStyle = result.confidence[i] < 75 ? 'rgba(230, 150, 0, 0.95)' : 'rgba(214, 51, 108, 0.95)';
+        ctx.fillText(d, x + cell * 0.08, y + cell * 0.06);
+    });
+    canvas.className = 'scan-preview';
+
+    const panel = document.getElementById('results-panel');
+    panel.innerHTML = `
+        <div class="scan-result">
+            <p>Read <strong>${result.found}</strong> digits from your photo.
+               Each cell's small corner number shows what was read; fix any mistakes in the grid, then press Solve.</p>
+            ${unsure ? `<p class="scan-note">${unsure} digit${unsure > 1 ? 's were' : ' was'} hard to read (orange).</p>` : ''}
+            ${conflicts ? `<p class="scan-note error">${conflicts} cells clash with each other (red background).</p>` : ''}
+        </div>`;
+    panel.querySelector('.scan-result').appendChild(canvas);
 }
 
 function showResults(result) {

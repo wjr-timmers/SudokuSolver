@@ -34,6 +34,8 @@
                         <button id="solve-btn" disabled>Solve</button>
                         <button id="clear-btn">Clear</button>
                         <button id="random-btn">Random Puzzle</button>
+                        <button id="scan-btn" title="Take or upload a photo of a sudoku">📷 Scan</button>
+                        <input type="file" id="scan-input" accept="image/*" hidden>
                     </div>
                     <div class="template-selector">
                         <label for="template-select">Or choose a template:</label>
@@ -127,6 +129,7 @@
         </footer>
     </div>
 
+    <script src="scanner.js"></script>
     <script src="app.js"></script>
 </body>
 </html>
