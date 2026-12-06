@@ -696,6 +696,10 @@ html.light #bench-stop-btn:hover:not(:disabled) {
     color: #e69600;
 }
 
+.scan-result .scan-note.pen {
+    color: var(--grey);
+}
+
 .scan-result .scan-note.error {
     color: var(--neon-pink);
 }

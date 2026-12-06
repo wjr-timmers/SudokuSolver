@@ -5,7 +5,9 @@
 //   2. largest connected blob of "ink" = the grid lines; its 4 extreme points = corners
 //   3. perspective-warp the grid to a flat square
 //   4. per cell: find a centred blob big enough to be a digit, otherwise empty
-//   5. read each digit with Tesseract.js (loaded lazily from a CDN on first scan)
+//   5. separate printed digits from pen digits: printed ones all share the same size,
+//      stroke width and ink colour, so they form the tightest group; the rest is ignored
+//   6. read each printed digit with Tesseract.js (loaded lazily from a CDN on first scan)
 //
 // The image-processing core is plain JS on typed arrays, so it can also run in Node
 // for testing. Only scanImageFile() and the Tesseract loader need a browser.
@@ -152,11 +154,12 @@ const SudokuScanner = (() => {
         return [...hv, 1];
     }
 
-    // Warp the grid quad (corners in source image) to a SIZE x SIZE square.
-    function warpGrid(gray, w, h, corners) {
+    // Warp the grid quad (corners in source image) to a SIZE x SIZE square,
+    // for each of the given channels (gray, r, g, b...).
+    function warpGrid(channels, w, h, corners) {
         const square = [[0, 0], [SIZE, 0], [SIZE, SIZE], [0, SIZE]];
         const H = homography(square, corners); // square -> photo (inverse mapping)
-        const out = new Uint8ClampedArray(SIZE * SIZE);
+        const outs = channels.map(() => new Uint8ClampedArray(SIZE * SIZE));
         for (let v = 0; v < SIZE; v++) {
             for (let u = 0; u < SIZE; u++) {
                 const cu = u + 0.5, cv = v + 0.5;
@@ -167,19 +170,21 @@ const SudokuScanner = (() => {
                 const y0 = Math.max(0, Math.min(h - 2, Math.floor(y)));
                 const fx = Math.max(0, Math.min(1, x - x0)), fy = Math.max(0, Math.min(1, y - y0));
                 const i = y0 * w + x0;
-                out[v * SIZE + u] =
-                    gray[i] * (1 - fx) * (1 - fy) + gray[i + 1] * fx * (1 - fy) +
-                    gray[i + w] * (1 - fx) * fy + gray[i + w + 1] * fx * fy;
+                const a = (1 - fx) * (1 - fy), b = fx * (1 - fy), c = (1 - fx) * fy, d = fx * fy;
+                for (let k = 0; k < channels.length; k++) {
+                    const ch = channels[k];
+                    outs[k][v * SIZE + u] = ch[i] * a + ch[i + 1] * b + ch[i + w] * c + ch[i + w + 1] * d;
+                }
             }
         }
-        return out;
+        return outs;
     }
 
     // ── Cell extraction ─────────────────────────────────────────────
 
     // Returns 81 entries: null for empty cells, otherwise a black-on-white glyph image
-    // { width, height, data: Uint8ClampedArray (gray) } ready for OCR.
-    function extractCells(warped) {
+    // { width, height, data: Uint8ClampedArray (gray), features } ready for OCR.
+    function extractCells(warped, rgb) {
         const bin = adaptiveThreshold(warped, SIZE, SIZE, 31, 12);
         const margin = 4;
         const inner = CELL - 2 * margin;
@@ -206,9 +211,83 @@ const SudokuScanner = (() => {
                 if (k.count < 15) continue;
                 if (!best || k.count > best.count) best = k;
             }
-            cells.push(best ? renderGlyph(labels, inner, best) : null);
+            if (!best) { cells.push(null); continue; }
+            const glyph = renderGlyph(labels, inner, best);
+            glyph.features = glyphFeatures(labels, sub, inner, best, ox, oy, rgb);
+            cells.push(glyph);
         }
         return cells;
+    }
+
+    // Measurements that are the same for every printed digit but vary for handwriting.
+    function glyphFeatures(labels, sub, inner, comp, ox, oy, [R, G, B]) {
+        let perimeter = 0;
+        const ink = [0, 0, 0], paper = [0, 0, 0];
+        let paperN = 0;
+        for (let y = 0; y < inner; y++) {
+            for (let x = 0; x < inner; x++) {
+                const p = y * inner + x, q = (oy + y) * SIZE + ox + x;
+                if (labels[p] === comp.label) {
+                    ink[0] += R[q]; ink[1] += G[q]; ink[2] += B[q];
+                    const edge = x === 0 || y === 0 || x === inner - 1 || y === inner - 1 ||
+                        labels[p - 1] !== comp.label || labels[p + 1] !== comp.label ||
+                        labels[p - inner] !== comp.label || labels[p + inner] !== comp.label;
+                    if (edge) perimeter++;
+                } else if (!sub[p]) {
+                    paper[0] += R[q]; paper[1] += G[q]; paper[2] += B[q];
+                    paperN++;
+                }
+            }
+        }
+        for (let k = 0; k < 3; k++) { ink[k] /= comp.count; paper[k] /= Math.max(1, paperN); }
+        const inkSum = ink[0] + ink[1] + ink[2] + 1, paperSum = paper[0] + paper[1] + paper[2] + 1;
+        const contrast = Math.max(0.05, 1 - inkSum / paperSum);       // how dark the ink is
+        // Ink colour relative to the paper, per unit of darkness: lighter strokes of the
+        // same ink shift colour less, but in the same direction.
+        return {
+            height: (comp.maxY - comp.minY + 1) / CELL,
+            stroke: (2 * comp.count) / Math.max(1, perimeter),        // approx. line thickness
+            red: (ink[0] / inkSum - paper[0] / paperSum) / contrast,
+            blue: (ink[2] / inkSum - paper[2] / paperSum) / contrast,
+            contrast,
+        };
+    }
+
+    // How far apart two glyphs are, in units of "normal variation between printed digits".
+    const TOLERANCE = { height: 0.12, stroke: 0.3, red: 0.08, blue: 0.08, contrast: 0.18 };
+    function featureDistance(a, b) {
+        return Math.max(
+            Math.abs(Math.log(a.height / b.height)) / TOLERANCE.height,
+            Math.abs(Math.log(a.stroke / b.stroke)) / TOLERANCE.stroke,
+            Math.abs(a.red - b.red) / TOLERANCE.red,
+            Math.abs(a.blue - b.blue) / TOLERANCE.blue,
+            Math.abs(a.contrast - b.contrast) / TOLERANCE.contrast
+        );
+    }
+
+    // Printed digits are typeset identically, so they form the tightest group of glyphs:
+    // look for the largest group within half the tolerance (handwriting, even when there
+    // is more of it, falls apart at that scale), then accept everything within the full
+    // tolerance of that group's median. Sets glyph.printed on every found glyph.
+    function classifyPrinted(cells) {
+        const glyphs = cells.filter(Boolean);
+        if (glyphs.length < 6) { glyphs.forEach(g => (g.printed = true)); return; }
+        let bestGroup = [];
+        for (const g of glyphs) {
+            const group = glyphs.filter(o => featureDistance(g.features, o.features) <= 0.5);
+            if (group.length > bestGroup.length) bestGroup = group;
+        }
+        // Typical printed digit = per-feature median of that group
+        const median = key => {
+            const v = bestGroup.map(g => g.features[key]).sort((a, b) => a - b);
+            return v[v.length >> 1];
+        };
+        const center = {};
+        for (const key of Object.keys(TOLERANCE)) center[key] = median(key);
+        glyphs.forEach(g => {
+            g.distance = featureDistance(g.features, center);
+            g.printed = g.distance <= 1;
+        });
     }
 
     // Upscale one component's mask into a padded, black-on-white glyph image.
@@ -236,14 +315,23 @@ const SudokuScanner = (() => {
         return { width: W, height: H, data };
     }
 
-    // Full image-processing step: gray image in, corners + warped grid + glyphs out.
-    function processGray(gray, w, h) {
+    // Full image-processing step: RGBA image in, corners + warped grid + glyphs out.
+    // Each glyph has .printed set; pen digits are kept (for display) but not printed.
+    function processImage(rgba, w, h) {
+        const gray = toGray(rgba, w, h);
         const block = Math.max(11, Math.round(Math.min(w, h) / 25) | 1);
         const bin = adaptiveThreshold(gray, w, h, block, 7);
         const corners = findGridCorners(bin, w, h);
         if (!corners) return null;
-        const warped = warpGrid(gray, w, h, corners);
-        return { corners, warped, cells: extractCells(warped) };
+        const rgb = [0, 1, 2].map(k => {
+            const ch = new Uint8ClampedArray(w * h);
+            for (let i = 0; i < ch.length; i++) ch[i] = rgba[i * 4 + k];
+            return ch;
+        });
+        const [warped, ...warpedRgb] = warpGrid([gray, ...rgb], w, h, corners);
+        const cells = extractCells(warped, warpedRgb);
+        classifyPrinted(cells);
+        return { corners, warped, cells };
     }
 
     // ── OCR ─────────────────────────────────────────────────────────
@@ -278,6 +366,25 @@ const SudokuScanner = (() => {
             todo = todo.filter(i => confidence[i] < CONFIDENT);
         }
         return { digits, confidence, found: all.length };
+    }
+
+    // Classify, OCR the printed digits, and drop borderline glyphs that OCR is also unsure
+    // about: printed digits read with high confidence, neat handwriting that slipped past
+    // the classifier usually does not.
+    async function readDigits(worker, cells, toImage, onProgress) {
+        const printed = cells.map(g => (g && g.printed ? g : null));
+        const ocr = await recognizeCells(worker, printed, toImage, onProgress);
+        const handwritten = [];
+        cells.forEach((g, i) => {
+            if (!g) return;
+            const outlier = g.distance > 0.5 && ocr.confidence[i] < CONFIDENT;
+            if (!g.printed || outlier) {
+                handwritten.push(i);
+                ocr.digits[i] = 0;
+                ocr.confidence[i] = 0;
+            }
+        });
+        return { ...ocr, found: cells.filter(Boolean).length - handwritten.length, handwritten };
     }
 
     async function configureWorker(worker) {
@@ -324,7 +431,7 @@ const SudokuScanner = (() => {
         return canvas;
     }
 
-    // Scan an image File/Blob. Returns { digits, confidence, found, warpedCanvas }
+    // Scan an image File/Blob. Returns { digits, confidence, found, handwritten, warpedCanvas }
     // or throws with a user-readable message.
     async function scanImageFile(file, onStatus = () => {}) {
         onStatus('Reading image...');
@@ -341,15 +448,14 @@ const SudokuScanner = (() => {
 
         onStatus('Finding the grid...');
         await new Promise(r => setTimeout(r)); // let the status repaint
-        const gray = toGray(ctx.getImageData(0, 0, w, h).data, w, h);
-        const result = processGray(gray, w, h);
+        const result = processImage(ctx.getImageData(0, 0, w, h).data, w, h);
         if (!result) throw new Error('No sudoku grid found. Try a closer, straighter photo.');
-        const found = result.cells.filter(Boolean).length;
-        if (found < 10) throw new Error(`Only ${found} digits found. Is the whole grid in the photo?`);
+        const found = result.cells.filter(g => g && g.printed).length;
+        if (found < 10) throw new Error(`Only ${found} printed digits found. Is the whole grid in the photo?`);
 
         onStatus('Loading digit reader...');
         const worker = await workerReady;
-        const ocr = await recognizeCells(
+        const ocr = await readDigits(
             worker,
             result.cells,
             g => grayToCanvas(g.data, g.width, g.height),
@@ -362,7 +468,7 @@ const SudokuScanner = (() => {
         // browser
         scanImageFile,
         // core (exported for testing)
-        toGray, processGray, recognizeCells, configureWorker, homography, SIZE, CELL,
+        toGray, processImage, readDigits, configureWorker, homography, SIZE, CELL,
     };
 })();
 

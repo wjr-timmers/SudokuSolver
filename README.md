@@ -34,10 +34,12 @@ Everything runs in the browser:
 1. adaptive threshold → the largest connected blob of lines is taken as the grid, its 4 outer points as corners
 2. perspective warp to a flat 450×450 square, split into 81 cells
 3. per cell, a centred blob of the right size is treated as a digit; otherwise the cell is empty
-4. digits are read with [Tesseract.js](https://github.com/naptha/tesseract.js) (loaded from a CDN on first scan, ~a few MB)
+4. printed digits are told apart from pen digits: printed ones share the same height, stroke width and
+   ink colour, so they form the tightest group; digits outside it (or borderline and hard to read) are ignored
+5. digits are read with [Tesseract.js](https://github.com/naptha/tesseract.js) (loaded from a CDN on first scan, ~a few MB)
 
 The scanned grid is shown next to the straightened photo, so you can fix misread digits before solving.
-Works best with printed puzzles photographed fairly straight-on with the whole grid in view; handwritten digits are not supported.
+Works best with printed puzzles photographed fairly straight-on with the whole grid in view; handwritten digits are ignored, so you get the original puzzle back.
 
 ## Python solver
 

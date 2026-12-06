@@ -429,6 +429,16 @@ function showScanResult(result, unsure, conflicts) {
         ctx.fillStyle = result.confidence[i] < 75 ? 'rgba(230, 150, 0, 0.95)' : 'rgba(214, 51, 108, 0.95)';
         ctx.fillText(d, x + cell * 0.08, y + cell * 0.06);
     });
+    // Cross out handwritten digits that were left out
+    ctx.strokeStyle = 'rgba(120, 120, 120, 0.8)';
+    ctx.lineWidth = 2;
+    result.handwritten.forEach(i => {
+        const x = (i % 9) * cell, y = Math.floor(i / 9) * cell, m = cell * 0.2;
+        ctx.beginPath();
+        ctx.moveTo(x + m, y + cell - m);
+        ctx.lineTo(x + cell - m, y + m);
+        ctx.stroke();
+    });
     canvas.className = 'scan-preview';
 
     const panel = document.getElementById('results-panel');
@@ -436,6 +446,7 @@ function showScanResult(result, unsure, conflicts) {
         <div class="scan-result">
             <p>Read <strong>${result.found}</strong> digits from your photo.
                Each cell's small corner number shows what was read; fix any mistakes in the grid, then press Solve.</p>
+            ${result.handwritten.length ? `<p class="scan-note pen">Ignored ${result.handwritten.length} handwritten digit${result.handwritten.length > 1 ? 's' : ''} (crossed out), so you get the original puzzle. Its solution also shows whether your pen entries were right.</p>` : ''}
             ${unsure ? `<p class="scan-note">${unsure} digit${unsure > 1 ? 's were' : ' was'} hard to read (orange).</p>` : ''}
             ${conflicts ? `<p class="scan-note error">${conflicts} cells clash with each other (red background).</p>` : ''}
         </div>`;
